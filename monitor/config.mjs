@@ -12,8 +12,6 @@ export function loadConfig() {
     data: env('MON_DATA', 'https://data.openguji.com'),
     api: env('MON_API', 'https://api.openguji.com'),
     staging: env('MON_STAGING', 'https://staging.openguji.com'),
-    // 公开只读搜索 key：本就随 JS 发给每个浏览器，非机密（同 e2e/fixtures/anchors.ts）
-    meiliKey: env('MON_MEILI_KEY', '1b0b438f7eadd34e1a6b53c76d63bd3614822d3ec9856251c9340a78456c5465'),
     tlsHosts: env('MON_TLS_HOSTS', 'www.openguji.com,data.openguji.com,data.kaiyuanguji.com,api.openguji.com,api.kaiyuanguji.com,staging.openguji.com')
       .split(',').map((s) => s.trim()).filter(Boolean),
 
@@ -22,6 +20,11 @@ export function loadConfig() {
     searchQuery: env('MON_SEARCH_Q', '史記'),
     searchMaxMs: num('MON_SEARCH_MAX_MS', 3000),
     searchBaselineRatio: num('MON_SEARCH_BASELINE_RATIO', 0.9),
+    // A8 全文搜索（正文）：near 冷查询约 4 秒是已知情况，单独放宽
+    fulltextQuery: env('MON_FULLTEXT_Q', '學而時習之'),
+    fulltextMaxMs: num('MON_FULLTEXT_MAX_MS', 5000),
+    fulltextNearMaxMs: num('MON_FULLTEXT_NEAR_MAX_MS', 8000),
+    fulltextTimeoutMs: num('MON_FULLTEXT_TIMEOUT_MS', 20000),
     // A1 部署停更：main 改了 book-index-ui 之后，测试站多久内必须跟上、正式站多久内必须跟上
     stagingLagHours: num('MON_STAGING_LAG_HOURS', 3),
     prodLagHours: num('MON_PROD_LAG_HOURS', 72),

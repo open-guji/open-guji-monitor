@@ -6,7 +6,7 @@
 
 | 类 | 在哪跑 | 频率 | 内容 |
 |---|---|---|---|
-| **A** 主动探测（A1 首页、A2～A7） | 公开仓 `monitor.yml` | 每 5 分钟（自续循环） | 纯 HTTP，只打公开站点，单次 < 2 分钟 |
+| **A** 主动探测（A1 首页、A2～A8） | 公开仓 `monitor.yml` | 每 5 分钟（自续循环） | 纯 HTTP，只打公开站点，单次 < 2 分钟 |
 | **C** 契约冒烟 ＋ 新旧对比 | 公开仓 | 每 6 小时（对比 HTTP 采样随 A 每 5 分钟） | `e2e` 的 contract 项目打正式站，结果折成一项 |
 | **A1-deploy-lag** 部署停更 ＋ **B** 数据监测 | 私有仓 kaiyuanguji-web `monitor.yml`（checkout 本仓代码，`--suite private --repo-root .`） | 每小时 | 要读私有仓 `nextjs/package.json`，要 `ERROR_VIEW_TOKEN`／`FEEDBACK_ADMIN_TOKEN`；告警开在私有仓 |
 
@@ -62,17 +62,21 @@
   正式站（人手 promote）须在 **72 小时**内跟上；宽限期内只记 warn。改动时间取 `git log -- nextjs/package.json`。
 - 调：`MON_STAGING_LAG_HOURS`、`MON_PROD_LAG_HOURS`。promote 节奏变慢就调大后者。
 
-### A2-search-l1 搜索 L1（Meilisearch）
-- `/health` 200；照前端形态（带 `filter: is_draft = false`）搜「史記」：200、有命中、**耗时 < 3 s**、
-  **命中数 ≥ 基线 × 90%**（基线 = 最近 48 次正常值的中位数，头 3 次只攒不判；塌缩值不进基线）；
-  四个索引带过滤的空查询都 ≥ 1 条（2026-09-14 三索引被清空、09-21 works 丢 filterable 两次事故）。
-- 注意 `estimatedTotalHits` 被 `maxTotalHits`（默认 1000）封顶，只能防塌缩、不是真实文档数。
-- 调：`MON_SEARCH_MAX_MS`（上海机偶发慢时可放到 5000）、`MON_SEARCH_BASELINE_RATIO`、`MON_SEARCH_Q`。
-  重建索引后命中数正当变少 → 基线会在 1 天内自动跟上；急用可删 Actions cache `monitor-state-probe-*` 重置。
-- 修法（搬自网站仓旧 `health-probe.sh`）：只 `/health` 挂 → L1 中断，前端降级 L2，见 overview 仓
-  `项目进展/古籍索引网站/故障-2026-09-03-上海服务器IP变更.md`；某索引条数塌 → 多半重建时带了 `--only` 漏建，
-  上机 `/opt/indexer/reindex-limited.sh --only <索引>` 补（先停 `/opt/meili-watchdog.sh`），见 `进度/G-工具分发与网站/11-L1三索引为空.md`；
-  带过滤 400 → settings 丢了，`PATCH /indexes/<索引>/settings`（取值见 `indexer/full-reindex.mjs` 的 `SETTINGS`）。
+### A2-search-l1 搜索 L1（Postgres）
+- 经站点 `GET /api/search?q=史記&limit=1`（边缘函数 → 上海 Postgres 搜索机；**Meilisearch 2026-12-07 前已下线**，原直打 `api.openguji.com/indexes` 的写法一直 521，已换掉）：200、works 命中 > 0、
+  **耗时 < 3 s**（边缘缓存 HIT 时不按阈值判）、**命中数 ≥ 基线 × 90%**（基线 = 最近若干次正常值的中位数，头 3 次只攒不判；塌缩值不进基线）；books／entities／collections 在结果里各 ≥ 1 条（缺只记 warn）。
+- 检查项 ID 沿用 `A2-search-l1`，已开的单和基线不断档；连续 3 次失败才开单。
+- 调：`MON_SEARCH_MAX_MS`、`MON_SEARCH_BASELINE_RATIO`、`MON_SEARCH_Q`。
+- 修法：503 `upstream` → 上海搜索机或 search-api 不通，见网站仓 `docs/runbook.md` §3（Shanghai CVM rescue）。
+
+### A8-fulltext 全文搜索（正文）
+- 经站点 `GET /api/fulltext`（边缘函数 → 上海 Manticore，仓 open-guji/guji-text-search），只发 GET，不用密钥，共约 4 个请求／轮：
+  `op=status` 的 `enabled`；热查询「學而時習之」plain（200、命中段数 > 0 且 ≥ 基线×90%、耗时 < 5 s、第一组带书名）；
+  用命中的第一段 id 打 `op=fetch&context=1`；`mode=near` 查询（200、< 8 s）。
+- **开关被关（`enabled:false`）记 warn、不开单**：那是 fulltext-switch 的有意操作；之后的请求也不发。
+- 失败时说明里带上游错误码：503 `upstream` = 搜索机不通／令牌或地址配错；504 `timeout`；503 `busy` = 排队满；503 `warming`／`index_unavailable` = 索引没就绪。书名缺失 = 数据站 `current/read/titles.json` 读不到。
+- 调：`MON_FULLTEXT_Q`、`MON_FULLTEXT_MAX_MS`（5000）、`MON_FULLTEXT_NEAR_MAX_MS`（8000，near 冷查询约 4 秒是已知情况）。
+- 边缘缓存命中时耗时不代表后端；探测间隔（30 分钟）大于缓存时间，所以基本总是回源。
 
 ### A2-search-l2 搜索 L2（分片兜底）
 - `data/v/<commitId>/search/meta.json` 可取，work／book／collection／entity 四类 docCount > 0。L1 挂时它是唯一的搜索。
