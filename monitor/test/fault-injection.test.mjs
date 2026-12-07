@@ -23,7 +23,7 @@ function cfgFor(base) {
   return {
     ...loadConfig(),
     www: `${base}/www`, data: `${base}/data`, api: `${base}/api`, staging: `${base}/stg`,
-    githubApi: `${base}/gh`, githubToken: 'x', errorViewToken: 'tok',
+    githubApi: `${base}/gh`, githubToken: 'x', errorViewToken: 'tok', fulltextOrigin: `${base}/ft`, fulltextMonitorToken: 'mt',
     tlsHosts: ['www.example', 'data.example'],
     timeoutMs: 5000, fulltextTimeoutMs: 5000, searchMaxMs: 1000, fulltextMaxMs: 1000,
   };
@@ -173,6 +173,30 @@ test('B1 错误数突增：> max(20, 均值×5) 报，缺 token 时 skip', async
   r = await round(emptyState(), t0, DATA_CHECKS);
   // 均值 10，阈值 50，30 不报
   assert.equal(r.results.find((x) => x.id === 'B1-errors').status, 'ok');
+});
+
+test('B4 搜索机自检：正常 ok；挂/不完整/内存低 fail；负载高与 busy 占比高只 warn；缺配置 skip', async () => {
+  const t0 = Date.now();
+  const st = async () => (await round(emptyState(), t0, DATA_CHECKS)).results.find((x) => x.id === 'B4-fulltext-origin');
+  assert.equal((await st()).status, 'ok');
+  fake.faults.ftHealthStatus = 502;
+  assert.equal((await st()).status, 'fail');
+  fake.reset();
+  const base = () => ({ ok: true, index: { searchd: 'ok', passages_indexed: 10, passages_store: 10 }, host: { mem_available_mb: 2500, disk_free_mb: 22000, load_1m: 1 }, requests: { endpoints: {} } });
+  fake.faults.ftHealth = { ...base(), ok: false, index: { searchd: 'ok', passages_indexed: 9, passages_store: 10 } };
+  assert.equal((await st()).status, 'fail');
+  fake.faults.ftHealth = { ...base(), host: { mem_available_mb: 100, disk_free_mb: 22000, load_1m: 1 } };
+  assert.equal((await st()).status, 'fail');
+  fake.faults.ftHealth = { ...base(), host: { mem_available_mb: 2500, disk_free_mb: 1000, load_1m: 1 } };
+  assert.equal((await st()).status, 'fail');
+  fake.faults.ftHealth = { ...base(), host: { mem_available_mb: 2500, disk_free_mb: 22000, load_1m: 9 } };
+  assert.equal((await st()).status, 'warn');
+  fake.faults.ftHealth = { ...base(), requests: { endpoints: { search: { count: 30, codes: { 200: 20, '503:busy': 10 }, p50_ms: 1, p95_ms: 2 } } } };
+  assert.equal((await st()).status, 'warn');
+  fake.reset();
+  const cfg = { ...cfgFor(fake.base), fulltextOrigin: '', fulltextMonitorToken: '' };
+  const ctx = buildContext({ cfg, now: t0, state: emptyState(), repoRoot: ROOT, tlsConnect: fake.tlsConnect });
+  assert.equal((await runChecks(DATA_CHECKS, ctx)).find((x) => x.id === 'B4-fulltext-origin').status, 'skip');
 });
 
 test('B2 反馈刷屏：公开列表 1 小时内 > 20 条报', async () => {

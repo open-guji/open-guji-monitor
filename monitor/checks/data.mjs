@@ -139,4 +139,41 @@ export async function dataFreshness(ctx) {
   return aggregate(id, name, parts);
 }
 
-export const DATA_CHECKS = [errorSpike, feedbackRate, dataFreshness];
+/**
+ * B4 全文搜索机自检：读上海搜索机 GET /v1/health（引擎 ≥0.1.4，用只读监控令牌 GUJI_MONITOR_TOKEN，只能读这一个接口）。
+ * 源站地址与令牌都是 GitHub secret，报告里不出现。缺配置 skip。
+ * 失败项：连不上／非 200、ok=false（searchd 不通或索引段数与段库不一致）、可用内存 < ftMemMinMb、磁盘空闲 < ftDiskMinMb。
+ * 只记 warn（不开单）：负载过高、近 5 分钟 busy／timeout 占比 > ftErrRatio（样本 ≥ 20 才判）。
+ */
+export async function fulltextOrigin(ctx) {
+  const { cfg } = ctx;
+  const id = 'B4-fulltext-origin';
+  const name = '全文搜索机自检';
+  if (!cfg.fulltextOrigin || !cfg.fulltextMonitorToken) {
+    return aggregate(id, name, [part('FULLTEXT_ORIGIN／FULLTEXT_MONITOR_TOKEN', 'skip', '未配置', '', 'GitHub secret 未放，本项跳过')]);
+  }
+  const r = await request(`${cfg.fulltextOrigin.replace(/\/$/, '')}/v1/health`, {
+    headers: { 'x-ft-token': cfg.fulltextMonitorToken }, timeoutMs: cfg.timeoutMs,
+  });
+  const j = r.status === 200 ? parseJson(r.text) : undefined;
+  if (!j) {
+    const hint = r.status === 404 ? '令牌不对，或搜索机引擎低于 0.1.4／没配 GUJI_MONITOR_TOKEN' : undefined;
+    return aggregate(id, name, [part('/v1/health', 'fail', describe(r), 'HTTP 200 且 JSON', hint)]);
+  }
+  const parts = [part('/v1/health', 'ok', describe(r), 'HTTP 200')];
+  parts.push(part('服务自检 ok', j.ok === true ? 'ok' : 'fail', `searchd ${j.index?.searchd ?? '?'}，索引 ${j.index?.passages_indexed ?? '?'} / 段库 ${j.index?.passages_store ?? '?'}`, 'searchd 通且索引完整'));
+  const h = j.host || {};
+  const gate = (label, v, min, unit) => part(label, v == null ? 'skip' : (v >= min ? 'ok' : 'fail'), v == null ? '读不到' : `${v}${unit}`, `≥ ${min}${unit}`);
+  parts.push(gate('可用内存', h.mem_available_mb, cfg.ftMemMinMb, ' MB'));
+  parts.push(gate('磁盘空闲', h.disk_free_mb, cfg.ftDiskMinMb, ' MB'));
+  if (h.load_1m != null) parts.push(part('1 分钟负载', h.load_1m <= cfg.ftLoadMax ? 'ok' : 'warn', h.load_1m, `≤ ${cfg.ftLoadMax}`));
+  const eps = Object.values(j.requests?.endpoints || {});
+  const n = eps.reduce((a, e) => a + e.count, 0);
+  const bad = eps.reduce((a, e) => a + Object.entries(e.codes || {}).filter(([k]) => /:(busy|timeout)$/.test(k)).reduce((x, [, c]) => x + c, 0), 0);
+  if (n >= 20) parts.push(part('近 5 分钟 busy／timeout 占比', bad / n <= cfg.ftErrRatio ? 'ok' : 'warn', `${bad}/${n}`, `≤ ${(cfg.ftErrRatio * 100).toFixed(0)}%`));
+  const s = j.requests?.endpoints?.search;
+  if (s) parts.push(part('近 5 分钟搜索延迟', 'ok', `${s.count} 次，p50 ${s.p50_ms}ms，p95 ${s.p95_ms}ms`, '', '仅记录'));
+  return aggregate(id, name, parts);
+}
+
+export const DATA_CHECKS = [errorSpike, feedbackRate, dataFreshness, fulltextOrigin];

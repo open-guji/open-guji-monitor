@@ -118,6 +118,12 @@
   main 上有、线上没收的提交里**最早那条超过 36 小时**就报（管线卡住，如 2026-08 跨仓 PAT 失效 5 天没上线）。
 - 仓读不到（403／404）→ skip。调：`MON_FRESHNESS_MAX_HOURS`。
 
+### B4-fulltext-origin 全文搜索机自检（私有半边）
+- 读上海搜索机 `GET /v1/health`（引擎 ≥ 0.1.4；用只读监控令牌 `GUJI_MONITOR_TOKEN`，只能读这一个接口）。源站地址 `FULLTEXT_ORIGIN`、令牌 `FULLTEXT_MONITOR_TOKEN` 都是私有仓的 GitHub secret，报告里不出现；缺配置 skip。
+- fail：连不上／非 200（404 = 令牌不对或引擎旧）、`ok=false`（searchd 不通，或索引段数与段库不一致）、可用内存 < 500 MB、磁盘空闲 < 5000 MB。
+- warn（不开单）：1 分钟负载 > 3、近 5 分钟 busy／timeout 占比 > 5%（样本 ≥ 20）。另记近 5 分钟搜索 p50／p95。
+- 调：`MON_FT_MEM_MIN_MB`、`MON_FT_DISK_MIN_MB`、`MON_FT_LOAD_MAX`、`MON_FT_ERR_RATIO`。
+
 ### C1-contract e2e 契约冒烟（正式站）
 - `npx playwright test --project=contract`（纯 HTTP，不装浏览器），有用例挂即 fail；重试后才过记 warn。报告作 artifact 留 7 天。
 
