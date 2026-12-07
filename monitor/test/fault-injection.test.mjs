@@ -156,7 +156,7 @@ test('A2 命中数塌缩到基线 90% 以下 → 失败；塌缩值不进基线'
   const a2 = r.results.find((x) => x.id === 'A2-search-l1');
   assert.equal(a2.status, 'fail');
   assert.ok(a2.parts.some((p) => p.label === '命中数 vs 基线' && p.status === 'fail'));
-  assert.ok(!r.state.baselines['searchHits:史記'].includes(100));
+  assert.ok(!r.state.baselines['searchHits:pg:史記'].includes(100));
 });
 
 test('B1 错误数突增：> max(20, 均值×5) 报，缺 token 时 skip', async () => {

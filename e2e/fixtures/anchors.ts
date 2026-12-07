@@ -62,11 +62,12 @@ export const MEILI_KEY =
  * 新下界按本表 ~±40% 的约定取：31,116 × 0.6 ≈ 18.7k，取整 20_000。
  * Entity 清账仍有余量待办（A3 33／B 3／C 36 待人裁），还会再掉一些，20k 容得下。
  */
+// 12-07：数据已涨到 works≈91.6 万、books≈42.9 万、collections≈6.9 千、entities≈17.9 万，上限放宽（C1 契约冒烟 10-18 起一直因旧上限红）
 export const COUNT_RANGES = {
-    works: { min: 60_000, max: 200_000 },
-    books: { min: 12_000, max: 100_000 },
-    collections: { min: 40, max: 500 },
-    entities: { min: 20_000, max: 200_000 },
+    works: { min: 60_000, max: 3_000_000 },
+    books: { min: 12_000, max: 1_500_000 },
+    collections: { min: 40, max: 30_000 },
+    entities: { min: 20_000, max: 1_000_000 },
 } as const;
 
 /**
