@@ -45,5 +45,12 @@ export function loadConfig() {
     githubApi: env('GITHUB_API_URL', 'https://api.github.com'),
     githubToken: env('GITHUB_TOKEN', ''),
     errorViewToken: env('ERROR_VIEW_TOKEN', ''),
+    // B4 全文搜索机自检（私有半边；源站地址与令牌都是 secret，不进日志）
+    fulltextOrigin: env('FULLTEXT_ORIGIN', ''),
+    fulltextMonitorToken: env('FULLTEXT_MONITOR_TOKEN', ''),
+    ftMemMinMb: num('MON_FT_MEM_MIN_MB', 500),
+    ftDiskMinMb: num('MON_FT_DISK_MIN_MB', 5000),
+    ftLoadMax: num('MON_FT_LOAD_MAX', 3),
+    ftErrRatio: num('MON_FT_ERR_RATIO', 0.05),
   };
 }

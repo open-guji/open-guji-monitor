@@ -27,6 +27,7 @@ export function defaultFaults() {
     authMeStatus: 401, oauthStatus: 400,
     stagingStatus: 200, robots: 'User-agent: *\nDisallow: /\n',
     tlsDays: 60,
+    ftHealthStatus: 200, ftHealth: null,
     errorSummary: null, // null = 503（未配置）
     compare: { ahead_by: 0, commits: [] },
   };
@@ -101,6 +102,15 @@ export async function startFake() {
       const g = { book_id: 'b1', hit_count: 1, hits: [{ id: 'guji:b1.default:001.1' }] };
       if (f.ftTitle) g.title = f.ftTitle;
       return send(res, 200, { total: { passages: f.ftTotal, books: 1 }, groups: [g] });
+    }
+    // ── 搜索机 /v1/health（FULLTEXT_ORIGIN 指向 ${base}/ft）
+    if (p === '/ft/v1/health') {
+      if (req.headers['x-ft-token'] !== 'mt') return send(res, 404, { error: 'nf' });
+      if (f.ftHealthStatus !== 200) return send(res, f.ftHealthStatus, { error: 'x' });
+      return send(res, 200, f.ftHealth || {
+        ok: true, index: { searchd: 'ok', passages_indexed: 10, passages_store: 10 },
+        host: { mem_available_mb: 2500, disk_free_mb: 22000, load_1m: 1 },
+        requests: { endpoints: { search: { count: 40, codes: { 200: 40 }, p50_ms: 80, p95_ms: 300 } } } });
     }
     // ── staging
     if (p === '/stg/') return send(res, f.stagingStatus, html(f.stagingUi), 'text/html');
