@@ -25,7 +25,7 @@ function cfgFor(base) {
     www: `${base}/www`, data: `${base}/data`, api: `${base}/api`, staging: `${base}/stg`,
     githubApi: `${base}/gh`, githubToken: 'x', errorViewToken: 'tok',
     tlsHosts: ['www.example', 'data.example'],
-    timeoutMs: 5000, searchMaxMs: 1000,
+    timeoutMs: 5000, fulltextTimeoutMs: 5000, searchMaxMs: 1000, fulltextMaxMs: 1000,
   };
 }
 
@@ -58,7 +58,13 @@ const CASES = [
   ['A1-home', '首页 502', (f) => { f.homeStatus = 502; }],
   ['A1-deploy-lag', '测试站停在旧 UI 版本', (f) => { f.stagingUi = '0.1.0'; }],
   ['A2-search-l1', '搜索超时 > 阈值', (f) => { f.searchDelayMs = 1500; }],
-  ['A2-search-l1', 'works 丢 filterable（前端查询 400）', (f) => { f.worksFilterStatus = 400; }],
+  ['A2-search-l1', '/api/search 回 503（PG 搜索机不通）', (f) => { f.searchStatus = 503; }],
+  ['A8-fulltext', '上游不通（503 upstream）', (f) => { f.ftStatus = 503; }],
+  ['A8-fulltext', '命中段数塌缩', (f) => { f.ftTotal = 0; }],
+  ['A8-fulltext', '结果缺书名（titles.json 丢失）', (f) => { f.ftTitle = ''; }],
+  ['A8-fulltext', '查询超时 > 阈值', (f) => { f.ftDelayMs = 1500; }],
+  ['A8-fulltext', 'near 查询 504', (f) => { f.ftNearStatus = 504; }],
+  ['A8-fulltext', 'fetch 上下文 503', (f) => { f.ftFetchStatus = 503; }],
   ['A2-search-l2', 'L2 缺 entity 索引', (f) => { f.l2Missing = 'entity'; }],
   ['A3-data-bucket', 'h1 根清单不是 JSON', (f) => { f.manifestRootBody = '<html>oops'; }],
   ['A3-data-bucket', 'CDN 未刷新：version.json 落后 latest.json', (f) => { f.versionCommit = 'fff000fff000fff000fff000fff000fff000fff0'; }],
@@ -116,6 +122,29 @@ test('A5 生产未配 OAuth（503 temporarily_unavailable）只记 warn，不开
   let s = emptyState();
   for (let i = 0; i < 3; i += 1) s = (await round(s, Date.now() + i * 900000)).state;
   assert.equal(fake.gh.issues.size, 0);
+});
+
+test('A8 开关被关：记 warn、不开单', async () => {
+  fake.faults.ftEnabled = false;
+  let s = emptyState();
+  for (let i = 0; i < 3; i += 1) {
+    const r = await round(s, Date.now() + i * 900000);
+    s = r.state;
+    assert.equal(r.results.find((x) => x.id === 'A8-fulltext').status, 'warn');
+  }
+  assert.equal(fake.gh.issues.size, 0);
+});
+
+test('A8 命中段数塌缩到基线 90% 以下 → 失败；塌缩值不进基线', async () => {
+  let s = emptyState();
+  const t0 = Date.now();
+  for (let i = 0; i < 3; i += 1) s = (await round(s, t0 + i * 900000)).state;
+  fake.faults.ftTotal = 100; // 基线 221
+  const r = await round(s, t0 + 4 * 900000);
+  const a8 = r.results.find((x) => x.id === 'A8-fulltext');
+  assert.equal(a8.status, 'fail');
+  assert.ok(a8.parts.some((p) => p.label === '命中段数 vs 基线' && p.status === 'fail'));
+  assert.ok(!r.state.baselines['fulltextHits:學而時習之'].includes(100));
 });
 
 test('A2 命中数塌缩到基线 90% 以下 → 失败；塌缩值不进基线', async () => {

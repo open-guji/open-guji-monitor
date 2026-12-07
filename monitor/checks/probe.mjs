@@ -68,33 +68,25 @@ export async function deployLag(ctx) {
   ]);
 }
 
-function meili(ctx, index, payload) {
-  return request(`${ctx.cfg.api}/indexes/${index}/search`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${ctx.cfg.meiliKey}`, 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-    timeoutMs: ctx.cfg.timeoutMs,
-  });
-}
-
 /**
- * A2 搜索 L1：照前端形态（带 is_draft 过滤）搜「史記」——有命中、耗时 < 3s、
- * 命中数不低于基线 90%（防索引塌缩）。另查四个索引带过滤的空查询非空
- * （2026-09-14 三索引被清空、2026-09-21 works 丢 filterable 这两类事故）。
+ * A2 搜索 L1：经站点 /api/search（边缘函数 → 上海 Postgres 搜索机；Meilisearch 2026-11-30 已下线，
+ * 原来直打 api.openguji.com/indexes 的写法此后一直 521）搜「史記」——200、works 有命中、耗时 < 阈值、
+ * 命中数不低于基线 90%（防索引塌缩）。四类索引（works/books/entities/collections）在结果里都要有 ≥ 1 条。
+ * 检查项 ID 沿用 A2-search-l1，免得已开的单和基线断档。
  */
 export async function searchL1(ctx) {
   const { cfg } = ctx;
   const parts = [];
-  const h = await request(`${cfg.api}/health`, { timeoutMs: cfg.timeoutMs });
-  parts.push(part('Meili /health', h.status === 200 ? 'ok' : 'fail', describe(h), 'HTTP 200'));
-
-  const r = await meili(ctx, 'works', { q: cfg.searchQuery, limit: 1, filter: 'is_draft = false' });
+  const r = await request(`${cfg.www}/api/search?q=${encodeURIComponent(cfg.searchQuery)}&limit=1`, { timeoutMs: cfg.timeoutMs });
   const j = r.status === 200 ? parseJson(r.text) : undefined;
-  const hits = j?.estimatedTotalHits ?? j?.totalHits;
-  parts.push(part(`搜「${cfg.searchQuery}」`, r.status === 200 && j ? 'ok' : 'fail', describe(r), 'HTTP 200，前端查询形态'));
+  const by = new Map((j?.results || []).map((x) => [x.indexUid, x]));
+  const hits = by.get('works')?.estimatedTotalHits ?? by.get('works')?.totalHits;
+  parts.push(part(`搜「${cfg.searchQuery}」`, r.status === 200 && j ? 'ok' : 'fail', describe(r), 'HTTP 200（/api/search）'));
   if (j) {
     parts.push(part('命中', hits > 0 ? 'ok' : 'fail', hits ?? '（无）', '> 0'));
-    parts.push(part('耗时', r.ms < cfg.searchMaxMs ? 'ok' : 'fail', `${r.ms}ms`, `< ${cfg.searchMaxMs}ms`));
+    // 边缘缓存命中时耗时不代表后端；只在 MISS 或没有该头时按阈值判
+    const cached = /hit/i.test(r.headers?.get?.('x-search-cache') || '');
+    parts.push(part('耗时', cached || r.ms < cfg.searchMaxMs ? 'ok' : 'fail', `${r.ms}ms${cached ? '（缓存命中）' : ''}`, `< ${cfg.searchMaxMs}ms`));
     const key = `searchHits:${cfg.searchQuery}`;
     const b = ctx.baseline(key);
     if (b == null) {
@@ -105,15 +97,64 @@ export async function searchL1(ctx) {
     }
     // 只有正常时才进基线：塌缩的数不能把基线拖下来
     if (hits > 0 && (b == null || hits >= b * cfg.searchBaselineRatio)) ctx.record(key, hits);
+    for (const idx of ['books', 'entities', 'collections']) {
+      const n = by.get(idx)?.hits?.length;
+      parts.push(part(`索引 ${idx}`, n >= 1 ? 'ok' : 'warn', n ?? '（缺）', `「${cfg.searchQuery}」下 ≥ 1 条`));
+    }
   }
+  return aggregate('A2-search-l1', '搜索 L1（Postgres）', parts);
+}
 
-  for (const idx of ['works', 'books', 'entities', 'collections']) {
-    const q = await meili(ctx, idx, { q: '', limit: 0, filter: 'is_draft = false' });
-    const n = q.status === 200 ? parseJson(q.text)?.estimatedTotalHits : undefined;
-    const ok = q.status === 200 && n >= 1;
-    parts.push(part(`索引 ${idx}（带过滤）`, ok ? 'ok' : 'fail', q.status === 200 ? `${n} 条${n >= 1000 ? '（封顶值）' : ''}` : describe(q), '200 且 ≥ 1'));
+/**
+ * A8 全文搜索（正文）：经站点 /api/fulltext（边缘函数 → 上海 Manticore，open-guji/guji-text-search），只发 GET、不用密钥。
+ * 1) op=status 的 enabled；2) 固定热查询 plain：200、命中段数 ≥ 基线×90%、耗时 < 阈值、结果带书名（titles.json 丢失时没有 title）；
+ * 3) near 查询与 op=fetch 上下文各 200。
+ * 开关被人关掉（enabled:false）是有意操作：记 warn、不开单，也不再打后续请求。
+ * 上游错误按码分开写在报告里：503 upstream = 搜索机不通／令牌或地址配错；504 timeout；503 busy = 排队满；503 warming/index_unavailable = 索引没就绪。
+ */
+export async function fulltext(ctx) {
+  const { cfg } = ctx;
+  const parts = [];
+  const st = await request(bust(`${cfg.www}/api/fulltext?op=status`), { timeoutMs: cfg.timeoutMs });
+  const sj = st.status === 200 ? parseJson(st.text) : undefined;
+  parts.push(part('开关 status', sj ? (sj.enabled === true ? 'ok' : 'warn') : 'fail', sj ? `enabled=${sj.enabled}${sj.reason ? `（${sj.reason}）` : ''}` : describe(st), 'enabled=true',
+    sj && sj.enabled !== true ? '开关被关（fulltext-switch 或未配源站），不开单' : undefined));
+  if (!sj || sj.enabled !== true) return aggregate('A8-fulltext', '全文搜索（正文）', parts);
+
+  const call = (qs) => request(`${cfg.www}/api/fulltext?${qs}`, { timeoutMs: cfg.fulltextTimeoutMs });
+  const errCode = (r) => { const e = parseJson(r.text); return e?.error ? `${e.error}${e.message ? `：${e.message}` : ''}` : ''; };
+  const q = encodeURIComponent(cfg.fulltextQuery);
+
+  const r = await call(`q=${q}&mode=plain&group=book&limit=3&per_book=1`);
+  const j = r.status === 200 ? parseJson(r.text) : undefined;
+  parts.push(part(`正文搜「${cfg.fulltextQuery}」`, j ? 'ok' : 'fail', j ? describe(r) : `${describe(r)} ${errCode(r)}`.trim(), 'HTTP 200'));
+  if (j) {
+    const total = j.total?.passages;
+    const cached = /hit/i.test(r.headers?.get?.('x-fulltext-cache') || '');
+    parts.push(part('命中段数', total > 0 ? 'ok' : 'fail', total ?? '（无）', '> 0'));
+    parts.push(part('耗时', cached || r.ms < cfg.fulltextMaxMs ? 'ok' : 'fail', `${r.ms}ms${cached ? '（缓存命中）' : ''}`, `< ${cfg.fulltextMaxMs}ms`));
+    const key = `fulltextHits:${cfg.fulltextQuery}`;
+    const b = ctx.baseline(key);
+    if (b == null) {
+      parts.push(part('命中段数 vs 基线', 'skip', total, `≥ 基线×${cfg.searchBaselineRatio}`, '基线样本不足，先攒'));
+    } else {
+      const ok = total >= b * cfg.searchBaselineRatio;
+      parts.push(part('命中段数 vs 基线', ok ? 'ok' : 'fail', total, `≥ ${Math.ceil(b * cfg.searchBaselineRatio)}（基线 ${b}）`, '索引缺书或被截断时塌缩'));
+    }
+    if (total > 0 && (b == null || total >= b * cfg.searchBaselineRatio)) ctx.record(key, total);
+    const g = j.groups?.[0];
+    parts.push(part('结果带书名', g?.title ? 'ok' : 'fail', g?.title ?? '（缺）', '非空', '读数据站 current/read/titles.json 失败时没有书名'));
+    const hitId = g?.hits?.[0]?.id;
+    if (hitId) {
+      const f = await call(`op=fetch&id=${encodeURIComponent(hitId)}&context=1`);
+      parts.push(part('fetch 上下文', f.status === 200 && parseJson(f.text) ? 'ok' : 'fail', f.status === 200 ? describe(f) : `${describe(f)} ${errCode(f)}`.trim(), 'HTTP 200'));
+    }
   }
-  return aggregate('A2-search-l1', '搜索 L1（Meilisearch）', parts);
+  const n = await call(`q=${q}&mode=near&group=none&limit=2`);
+  parts.push(part('near 查询', n.status === 200 && parseJson(n.text) ? 'ok' : 'fail',
+    n.status === 200 ? describe(n) : `${describe(n)} ${errCode(n)}`.trim(), `HTTP 200，< ${cfg.fulltextNearMaxMs}ms`));
+  if (n.status === 200) parts.push(part('near 耗时', n.ms < cfg.fulltextNearMaxMs ? 'ok' : 'fail', `${n.ms}ms`, `< ${cfg.fulltextNearMaxMs}ms`, '冷查询偶尔约 4 秒是已知情况'));
+  return aggregate('A8-fulltext', '全文搜索（正文）', parts);
 }
 
 /** A2 搜索 L2：兜底分片清单可取、四类齐全。L1 挂时它是唯一的搜索。 */
@@ -305,6 +346,6 @@ export async function tlsCerts(ctx) {
 }
 
 // 公开仓每 15 分钟跑的 A 类：只打公开站点，结果可以公开
-export const PROBE_CHECKS = [homePage, searchL1, searchL2, dataBucket, itemPages, edgeFunctions, staging, tlsCerts];
+export const PROBE_CHECKS = [homePage, searchL1, searchL2, fulltext, dataBucket, itemPages, edgeFunctions, staging, tlsCerts];
 // A1「部署停更」要读私有仓 nextjs/package.json 与其 git 历史，挪到私有仓那一半（与 B 类一起每小时跑）
 export const PRIVATE_PROBE_CHECKS = [deployLag];

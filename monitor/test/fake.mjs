@@ -18,7 +18,8 @@ const COMMIT = 'abc123abc123';
 export function defaultFaults() {
   return {
     homeStatus: 200, prodUi: FAKE_UI, stagingUi: FAKE_UI,
-    meiliHealth: 200, searchDelayMs: 0, searchHits: 500, worksFilterStatus: 200,
+    searchStatus: 200, searchDelayMs: 0, searchHits: 500,
+    ftEnabled: true, ftStatus: 200, ftErr: 'upstream', ftTotal: 221, ftTitle: '朱子語類', ftDelayMs: 0, ftNearStatus: 200, ftFetchStatus: 200,
     latestStatus: 200, versionCommit: COMMIT, entryTombstone: false, manifestRootBody: '{"root":"x"}',
     l2Missing: null,
     bookIndexStatus: 200, itemTitle: '史記', prodItemTitle: '史記', apiBimUi: null,
@@ -83,14 +84,23 @@ export async function startFake() {
       const indices = ['work', 'book', 'collection', 'entity'].filter((t) => t !== f.l2Missing).map((type) => ({ type, docCount: 100 }));
       return send(res, 200, { indices });
     }
-    // ── api (Meili)
-    if (p === '/api/health') return send(res, f.meiliHealth, { status: 'available' });
-    const m = /^\/api\/indexes\/(\w+)\/search$/.exec(p);
-    if (m) {
-      const q = JSON.parse(body || '{}');
-      if (m[1] === 'works' && q.filter && f.worksFilterStatus !== 200) return send(res, f.worksFilterStatus, { message: 'not filterable' });
-      if (q.q && f.searchDelayMs) await new Promise((r) => setTimeout(r, f.searchDelayMs));
-      return send(res, 200, { hits: f.searchHits ? [{ title: '史記' }] : [], estimatedTotalHits: f.searchHits });
+    // ── 搜索：站点 /api/search（PG，Meili 形状）与 /api/fulltext（Manticore）
+    if (p === '/www/api/search') {
+      if (f.searchStatus !== 200) return send(res, f.searchStatus, { error: 'upstream' });
+      if (f.searchDelayMs) await new Promise((r) => setTimeout(r, f.searchDelayMs));
+      const idx = (uid) => ({ indexUid: uid, hits: f.searchHits ? [{ title: '史記' }] : [], estimatedTotalHits: f.searchHits });
+      return send(res, 200, { results: ['works', 'books', 'entities', 'collections'].map(idx) });
+    }
+    if (p === '/www/api/fulltext') {
+      const op = u.searchParams.get('op');
+      if (op === 'status') return send(res, 200, f.ftEnabled ? { enabled: true } : { enabled: false, reason: '维护' });
+      if (op === 'fetch') return send(res, f.ftFetchStatus, f.ftFetchStatus === 200 ? { passages: [] } : { error: 'upstream' });
+      if (u.searchParams.get('mode') === 'near') return send(res, f.ftNearStatus, f.ftNearStatus === 200 ? { groups: [] } : { error: 'timeout' });
+      if (f.ftDelayMs) await new Promise((r) => setTimeout(r, f.ftDelayMs));
+      if (f.ftStatus !== 200) return send(res, f.ftStatus, { error: f.ftErr, message: 'x' });
+      const g = { book_id: 'b1', hit_count: 1, hits: [{ id: 'guji:b1.default:001.1' }] };
+      if (f.ftTitle) g.title = f.ftTitle;
+      return send(res, 200, { total: { passages: f.ftTotal, books: 1 }, groups: [g] });
     }
     // ── staging
     if (p === '/stg/') return send(res, f.stagingStatus, html(f.stagingUi), 'text/html');

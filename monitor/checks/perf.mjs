@@ -82,12 +82,9 @@ export async function samplePerf({ cfg, targets, now, measureFn = measure }) {
     return rows;
   });
   const search = (async () => {
-    const m = await measureFn(`${cfg.api}/indexes/works/search`, {
-      method: 'POST', timeoutMs: cfg.timeoutMs,
-      headers: { authorization: `Bearer ${cfg.meiliKey}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ q: cfg.searchQuery, limit: 20, filter: 'is_draft = false' }),
-    });
-    return [{ t, target: 'shared', kind: 'search', id: null, path: '/indexes/works/search', ...m }];
+    // Meili 已下线（11-30）：搜索走站点 /api/search（边缘函数 → Postgres 搜索机），两个站点共用同一后端，仍记为 shared
+    const m = await measureFn(`${cfg.www}/api/search?q=${encodeURIComponent(cfg.searchQuery)}&limit=20`, { timeoutMs: cfg.timeoutMs });
+    return [{ t, target: 'shared', kind: 'search', id: null, path: '/api/search', ...m }];
   })();
   return (await Promise.all([...perTarget, search])).flat();
 }
