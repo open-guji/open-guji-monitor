@@ -87,7 +87,7 @@ export async function searchL1(ctx) {
     // 边缘缓存命中时耗时不代表后端；只在 MISS 或没有该头时按阈值判
     const cached = /hit/i.test(r.headers?.get?.('x-search-cache') || '');
     parts.push(part('耗时', cached || r.ms < cfg.searchMaxMs ? 'ok' : 'fail', `${r.ms}ms${cached ? '（缓存命中）' : ''}`, `< ${cfg.searchMaxMs}ms`));
-    const key = `searchHits:${cfg.searchQuery}`;
+    const key = `searchHits:pg:${cfg.searchQuery}`; // pg：Meili 时代的基线是封顶 1000，换键重新攒
     const b = ctx.baseline(key);
     if (b == null) {
       parts.push(part('命中数 vs 基线', 'skip', hits, `≥ 基线×${cfg.searchBaselineRatio}`, '基线样本不足，先攒'));
